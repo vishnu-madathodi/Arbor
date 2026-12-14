@@ -3,6 +3,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Tuple
 
+CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
 
 @dataclass
 class FlaggedEntry:
@@ -31,12 +33,29 @@ def classify_invalid_token(token: str) -> str:
     return "Invalid IPv4"
 
 
+def check_non_public_ipv4(ip_obj: ipaddress.IPv4Address) -> str | None:
+    """Returns a flag reason if the IPv4 belongs to private, loopback, link-local, or reserved ranges."""
+    if ip_obj.is_loopback:
+        return "Loopback IP (127.0.0.0/8)"
+    if ip_obj.is_link_local:
+        return "Link-Local IP (169.254.0.0/16)"
+    if ip_obj in CGNAT_NET:
+        return "Private / CGNAT IP (100.64.0.0/10)"
+    if ip_obj.is_private:
+        return "Private IP (RFC 1918)"
+    if ip_obj.is_multicast:
+        return "Multicast IP (224.0.0.0/4)"
+    if ip_obj.is_unspecified or ip_obj.is_reserved:
+        return "Reserved / Unspecified IP"
+    return None
+
+
 def validate_pasted_ips(
     raw_text: str, req_type: str = "", req_id: str = ""
 ) -> Tuple[List[str], List[FlaggedEntry]]:
     """
-    Trims every line/token, accepts ONLY pure IPv4 addresses,
-    and flags everything else tagged with its parent Incident/SR ID.
+    Trims every token, accepts ONLY public routable IPv4 addresses,
+    and flags malformed entries, ports, subnets, URLs, and private/reserved IPs.
     """
     valid_ips: List[str] = []
     flagged: List[FlaggedEntry] = []
@@ -44,8 +63,7 @@ def validate_pasted_ips(
     if not raw_text or not raw_text.strip():
         return valid_ips, flagged
 
-    lines = raw_text.splitlines()
-    for line_no, line in enumerate(lines, start=1):
+    for line_no, line in enumerate(raw_text.splitlines(), start=1):
         tokens = [t.strip() for t in re.split(r"[,;\t]+", line) if t.strip()]
         if not tokens:
             continue
@@ -59,10 +77,19 @@ def validate_pasted_ips(
 
             try:
                 ip_obj = ipaddress.IPv4Address(token)
-                valid_ips.append(str(ip_obj))
             except ValueError:
                 flagged.append(
                     FlaggedEntry(req_type, req_id, line_no, token, classify_invalid_token(token))
                 )
+                continue
+
+            non_public_reason = check_non_public_ipv4(ip_obj)
+            if non_public_reason:
+                flagged.append(
+                    FlaggedEntry(req_type, req_id, line_no, str(ip_obj), non_public_reason)
+                )
+                continue
+
+            valid_ips.append(str(ip_obj))
 
     return valid_ips, flagged

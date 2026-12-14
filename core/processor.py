@@ -11,7 +11,7 @@ CACHE_DIR = Path(__file__).resolve().parent.parent / "config"
 
 @dataclass
 class TicketBatch:
-    req_type: str          # "Incident", "SR", or "Mail"
+    req_type: str          # "Incident" or "SR"
     req_id: str            # e.g., "256609107"
     shift: str             # "Morning", "Afternoon", "Night"
     ips: List[str] = field(default_factory=list)
@@ -91,8 +91,10 @@ def process_batches(
     existing_type_counts: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[dict], List[dict], List[str], Dict[str, str], Dict[str, int]]:
     """
-    Processes the current queue of Incident/SR entries while respecting IPs already
-    blocked earlier in the same shift session (`existing_session_ips`).
+    Processes Incident/SR batches:
+      - Populates 'drop src <IP>' on every row that is neither Whitelisted nor Already Blacklisted
+        so Shiftwise 'Count of IPs' and Closure Mail Drafts match the blocked rows per ticket.
+      - Deduplicates `unique_drop_commands` for the GUI clipboard output.
     """
     ip_blocking_rows: List[dict] = []
     shiftwise_rows: List[dict] = []
@@ -101,8 +103,8 @@ def process_batches(
     seen_in_session: Dict[str, str] = dict(existing_session_ips) if existing_session_ips else {}
     queued_for_drop: Set[str] = set()
 
-    type_counters = dict(existing_type_counts) if existing_type_counts else {"Incident": 0, "SR": 0, "Mail": 0}
-    prefix_map = {"Incident": "IN", "SR": "SR", "Mail": "MAIL"}
+    type_counters = dict(existing_type_counts) if existing_type_counts else {"Incident": 0, "SR": 0}
+    prefix_map = {"Incident": "IN", "SR": "SR"}
 
     for offset, batch in enumerate(batches):
         sno = start_sno + offset
@@ -112,41 +114,40 @@ def process_batches(
         whitelisted_cnt = 0
         blacklisted_cnt = 0
         duplicate_batch_cnt = 0
-        net_blocked_cnt = 0
+        blocked_ips_for_ticket: List[str] = []
 
         for idx, ip in enumerate(batch.ips):
             is_whitelisted = ip in whitelist
             is_blacklisted = ip in blacklist
-            already_in_session = ip in seen_in_session
 
             wl_status = "Whitelisted (BOB IP)" if is_whitelisted else "Not Whitelisted"
             bl_status = "Already Blacklisted" if is_blacklisted else "Not in Blacklist"
 
             if is_whitelisted:
-                is_new_block = False
+                should_block = False
                 whitelisted_cnt += 1
             elif is_blacklisted:
-                is_new_block = False
+                should_block = False
                 blacklisted_cnt += 1
-            elif already_in_session:
-                is_new_block = False
-                duplicate_batch_cnt += 1
             else:
-                is_new_block = True
-                net_blocked_cnt += 1
-                seen_in_session[ip] = f"{batch.req_type} {batch.req_id}"
-                if ip not in queued_for_drop:
-                    queued_for_drop.add(ip)
-                    unique_drop_commands.append(f"drop src {ip}")
+                should_block = True
+                blocked_ips_for_ticket.append(ip)
+                if ip in seen_in_session:
+                    duplicate_batch_cnt += 1
+                else:
+                    seen_in_session[ip] = f"{batch.req_type} {batch.req_id}"
+                    if ip not in queued_for_drop:
+                        queued_for_drop.add(ip)
+                        unique_drop_commands.append(f"drop src {ip}")
 
             ip_blocking_rows.append({
                 "in_sr": group_label if idx == 0 else "",
                 "req_id": batch.req_id if idx == 0 else "",
                 "ip": ip,
-                "drop_cmd": f"drop src {ip}" if is_new_block else "",
+                "drop_cmd": f"drop src {ip}" if should_block else "",
                 "blacklist_status": bl_status,
                 "whitelist_status": wl_status,
-                "is_new_block": is_new_block,
+                "is_new_block": should_block,
             })
 
         shiftwise_rows.append({
@@ -158,7 +159,8 @@ def process_batches(
             "whitelisted_skipped": whitelisted_cnt,
             "already_blacklisted": blacklisted_cnt,
             "batch_duplicates": duplicate_batch_cnt,
-            "net_blocked": net_blocked_cnt,
+            "net_blocked": len(blocked_ips_for_ticket),
+            "blocked_ips": blocked_ips_for_ticket,
         })
 
     return ip_blocking_rows, shiftwise_rows, unique_drop_commands, seen_in_session, type_counters
@@ -171,7 +173,7 @@ def export_arbor_report(
     report_date: str,
 ) -> Path:
     """
-    Exports the 2-sheet Excel report with exact columns matching the template:
+    Exports the 2-sheet Excel report:
       - 'IP Blocking' (Cols A..F)
       - 'Shiftwise Summary' (Cols A..F with borders)
     """
@@ -220,11 +222,11 @@ def export_arbor_report(
             item["whitelist_status"],
         ]
         ws1.append(row_vals)
-        is_new_block = item.get("is_new_block", False)
+        is_blocked = item.get("is_new_block", False)
         for c_idx in range(1, len(row_vals) + 1):
             c = ws1.cell(row=r_idx, column=c_idx)
             c.border = border
-            c.fill = ok_fill if is_new_block else warn_fill
+            c.fill = ok_fill if is_blocked else warn_fill
 
     # --- Sheet 2: Shiftwise Summary (Columns A to F, bordered) ---
     ws2 = wb.create_sheet(title="Shiftwise Summary")

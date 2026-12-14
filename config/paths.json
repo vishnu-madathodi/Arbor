@@ -1,5 +1,6 @@
 {
-    "whitelist_path": "C:/Users/Vishnu MR/Downloads/06-12-2026.xlsx",
-    "blacklist_path": "C:/Users/Vishnu MR/Downloads/Blacklisted.xlsx",
-    "output_dir": "C:\\Users\\Vishnu MR\\Python\\Automation\\Arbor\\output"
+    "whitelist_path": "",
+    "blacklist_path": "",
+    "output_dir": "C:\\Users\\Vishnu MR\\Python\\Automation\\Arbor\\output",
+    "mail_signature": "Best Regards,\nVishnu MR\nDXC IT Security Team\n\u260e\ufe0f: 040 20205417, 040 20205409\n\u2709\ufe0f: ITSECURITY.HP@bankofbaroda.bank.in"
 }

@@ -5,10 +5,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "paths.json"
 
+DEFAULT_SIGNATURE = (
+    "Best Regards,\n"
+    "Vishnu MR\n"
+    "DXC IT Security Team\n"
+    "☎️: 040 20205417, 040 20205409\n"
+    "✉️: ITSECURITY.HP@bankofbaroda.bank.in"
+)
+
 DEFAULT_CONFIG = {
     "whitelist_path": "",
     "blacklist_path": "",
-    "output_dir": str(BASE_DIR / "output")
+    "output_dir": str(BASE_DIR / "output"),
+    "mail_signature": DEFAULT_SIGNATURE,
 }
 
 
