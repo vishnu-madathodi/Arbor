@@ -9,14 +9,12 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygon, QReg
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListView,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -30,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.config_mgr import DEFAULT_SIGNATURE, load_config, save_config
-from core.validator import validate_pasted_ips, FlaggedEntry
+from core.validator import check_ips_against_blacklist, validate_pasted_ips, FlaggedEntry
 from core.processor import (
     TicketBatch,
     load_ip_set_from_excel,
@@ -77,23 +75,29 @@ def build_shield_icon() -> QIcon:
     return QIcon(pix)
 
 
-def build_closure_mail(req_type: str, target_ips: list[str], signature: str) -> str:
+def build_closure_texts(req_type: str, target_ips: list[str], signature: str) -> tuple[str, str]:
     """
-    Drafts the Arbor closure email using the actually blocked IPs:
-      - If < 5 IPs: specifies the IPs in brackets -> IPs (ip1, ip2)
-      - If >= 5 IPs: specifies just 'IPs'
+    Returns (ticket_note_snippet, full_email_draft) with proper singular/plural grammar:
+      - 1 IP:   'IP (1.2.3.4) is added to Arbor denylist'
+      - 2-4 IPs: 'IPs (1.2.3.4, 5.6.7.8) are added to Arbor denylist'
+      - >=5 IPs: 'IPs are added to Arbor denylist'
     """
     ticket_word = "incident" if req_type == "Incident" else "SR"
-    if 0 < len(target_ips) < 5:
-        ip_part = f"IPs ({', '.join(target_ips)})"
-    else:
-        ip_part = "IPs"
+    count = len(target_ips)
 
-    return (
+    if count == 1:
+        core_clause = f"IP ({target_ips[0]}) is added to Arbor denylist"
+    elif 1 < count < 5:
+        core_clause = f"IPs ({', '.join(target_ips)}) are added to Arbor denylist"
+    else:
+        core_clause = "IPs are added to Arbor denylist"
+
+    full_mail = (
         f"Hi Team,\n\n"
-        f"As per the trail mail, {ip_part} are added to Arbor denylist and {ticket_word} has been closed.\n\n"
+        f"As per the trail mail, {core_clause} and {ticket_word} has been closed.\n\n"
         f"{signature}"
     )
+    return core_clause, full_mail
 
 
 VSCODE_DARK_QSS = """
@@ -134,52 +138,6 @@ QLineEdit#IdCopyBox {
     font-size: 12px;
 }
 
-/* Modern Styled ComboBox */
-QComboBox#TicketCombo {
-    background-color: #181818;
-    color: #FFFFFF;
-    border: 1px solid #454545;
-    border-radius: 4px;
-    padding: 6px 28px 6px 10px;
-    font-weight: bold;
-}
-QComboBox#TicketCombo:hover {
-    background-color: #111317;
-    border: 1px solid #007ACC;
-}
-QComboBox#TicketCombo:focus {
-    border: 1px solid #1C97EA;
-}
-QComboBox#TicketCombo::drop-down {
-    subcontrol-origin: padding;
-    subcontrol-position: top right;
-    width: 24px;
-    border-left: 1px solid #333333;
-    background-color: #252526;
-    border-top-right-radius: 4px;
-    border-bottom-right-radius: 4px;
-}
-QComboBox#TicketCombo::down-arrow {
-    width: 0px;
-    height: 0px;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 6px solid #CCCCCC;
-}
-QComboBox#TicketCombo QAbstractItemView {
-    background-color: #1E1E1E;
-    color: #E0E0E0;
-    border: 1px solid #007ACC;
-    selection-background-color: #007ACC;
-    selection-color: #FFFFFF;
-    outline: none;
-    padding: 4px;
-}
-QComboBox#TicketCombo QAbstractItemView::item {
-    padding: 6px 10px;
-    min-height: 24px;
-}
-
 QPlainTextEdit#CodeOutput { font-family: "Consolas", monospace; color: #4EC9B0; }
 QPlainTextEdit#CodeInput { font-family: "Consolas", monospace; }
 QPlainTextEdit#FlaggedOutput { font-family: "Consolas", monospace; font-size: 11px; color: #CE9178; }
@@ -208,6 +166,20 @@ QPushButton#QueueTabBtn:hover { background-color: #111317; color: #FFFFFF; }
 QPushButton#QueueTabBtn:checked {
     background-color: #264F78;
     color: #FFFFFF;
+    border: 1px solid #007ACC;
+}
+
+QPushButton#CustomDropdownBtn {
+    background-color: #181818;
+    color: #FFFFFF;
+    border: 1px solid #454545;
+    border-radius: 4px;
+    padding: 6px 12px;
+    text-align: left;
+    font-weight: bold;
+}
+QPushButton#CustomDropdownBtn:hover {
+    background-color: #111317;
     border: 1px solid #007ACC;
 }
 
@@ -280,6 +252,29 @@ QListWidget#QueueList::item {
 QListWidget#QueueList::item:hover { background-color: #111317; border: 1px solid #007ACC; }
 QListWidget#QueueList::item:selected { background-color: #152638; border: 1px solid #1C97EA; }
 
+QFrame#DropdownPopup {
+    background-color: #1E1E1E;
+    border: 1px solid #007ACC;
+    border-radius: 6px;
+}
+QListWidget#DropdownMenuList {
+    background-color: #1E1E1E;
+    border: none;
+    padding: 4px;
+    outline: none;
+}
+QListWidget#DropdownMenuList::item {
+    background-color: transparent;
+    border-radius: 4px;
+    margin-bottom: 2px;
+}
+QListWidget#DropdownMenuList::item:hover {
+    background-color: #111317;
+}
+QListWidget#DropdownMenuList::item:selected {
+    background-color: #264F78;
+}
+
 QTabWidget::pane {
     border: 1px solid #3C3C3C;
     border-radius: 4px;
@@ -341,12 +336,104 @@ class QueueItemWidget(QWidget):
         )
         layout.addWidget(info_lbl, 1)
 
-        close_btn = QPushButton("✕")
-        close_btn.setObjectName("RowCloseBtn")
-        close_btn.setFixedSize(22, 22)
-        close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.clicked.connect(lambda: on_delete(index))
-        layout.addWidget(close_btn)
+        if on_delete is not None:
+            close_btn = QPushButton("✕")
+            close_btn.setObjectName("RowCloseBtn")
+            close_btn.setFixedSize(22, 22)
+            close_btn.setCursor(Qt.PointingHandCursor)
+            close_btn.clicked.connect(lambda: on_delete(index))
+            layout.addWidget(close_btn)
+
+
+class CustomTicketSelector(QWidget):
+    """Sleek VS Code styled dropdown button + floating card list for Active Queue tickets."""
+
+    selectionChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._entries: list[tuple[TicketBatch, list[str]]] = []
+        self._current_index = -1
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.btn = QPushButton("No active queue tickets  ▾")
+        self.btn.setObjectName("CustomDropdownBtn")
+        self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.clicked.connect(self._toggle_popup)
+        layout.addWidget(self.btn)
+
+        self.popup = QFrame(self, Qt.Popup | Qt.FramelessWindowHint)
+        self.popup.setObjectName("DropdownPopup")
+        p_layout = QVBoxLayout(self.popup)
+        p_layout.setContentsMargins(4, 4, 4, 4)
+
+        self.menu_list = QListWidget()
+        self.menu_list.setObjectName("DropdownMenuList")
+        self.menu_list.itemClicked.connect(self._on_item_chosen)
+        p_layout.addWidget(self.menu_list)
+
+    def currentIndex(self) -> int:
+        return self._current_index
+
+    def set_entries(self, entries: list[tuple[TicketBatch, list[str]]], preferred_id: str = ""):
+        self._entries = entries
+        self.menu_list.clear()
+
+        if not entries:
+            self._current_index = -1
+            self.btn.setText("No active queue tickets  ▾")
+            self.selectionChanged.emit(-1)
+            return
+
+        target_idx = len(entries) - 1
+        for idx, (b, eff_ips) in enumerate(entries):
+            mode_tag = f"{len(eff_ips)} IP(s)" if len(eff_ips) < 5 else f"{len(eff_ips)} IPs (Bulk)"
+            item = QListWidgetItem()
+            row_w = QueueItemWidget(idx, b, False, None, tag_text=mode_tag)
+            item.setSizeHint(row_w.sizeHint())
+            self.menu_list.addItem(item)
+            self.menu_list.setItemWidget(item, row_w)
+            if b.req_id == preferred_id:
+                target_idx = idx
+
+        self.set_current_index(target_idx)
+
+    def set_current_index(self, index: int):
+        if not (0 <= index < len(self._entries)):
+            self._current_index = -1
+            self.btn.setText("No active queue tickets  ▾")
+            self.selectionChanged.emit(-1)
+            return
+
+        self._current_index = index
+        b, eff_ips = self._entries[index]
+        mode_tag = "With IPs" if 0 < len(eff_ips) < 5 else "No IPs (>=5)"
+        self.btn.setText(
+            f"#{index + 1}  [{b.shift.upper()}]  {b.req_type}: {b.req_id}  ({len(eff_ips)} IP(s) — {mode_tag})    ▾"
+        )
+        self.menu_list.setCurrentRow(index)
+        self.selectionChanged.emit(index)
+
+    def _toggle_popup(self):
+        if not self._entries:
+            return
+        if self.popup.isVisible():
+            self.popup.hide()
+            return
+        width = max(self.btn.width(), 420)
+        row_h = 36
+        height = min(len(self._entries) * row_h + 14, 240)
+        self.popup.setFixedSize(width, height)
+        pos = self.btn.mapToGlobal(QPoint(0, self.btn.height() + 3))
+        self.popup.move(pos)
+        self.popup.show()
+
+    def _on_item_chosen(self, item: QListWidgetItem):
+        idx = self.menu_list.row(item)
+        self.popup.hide()
+        self.set_current_index(idx)
 
 
 class ReferenceLoaderThread(QThread):
@@ -379,15 +466,12 @@ class ArborWidget(QWidget):
         self.bl_loaded = False
         self._loader_thread: ReferenceLoaderThread | None = None
 
-        # Active queue (current batch) & Committed shift batches (archived on Clear Active Queue)
         self.batches: list[TicketBatch] = []
         self.committed_batches: list[TicketBatch] = []
 
-        # Edit state: ("active" | "committed", index) or None
         self.editing_target: tuple[str, int] | None = None
         self.flagged_entries: list[FlaggedEntry] = []
 
-        # Computed results
         self.current_ip_rows: list[dict] = []
         self.current_shift_rows: list[dict] = []
         self.current_drop_cmds: list[str] = []
@@ -397,8 +481,8 @@ class ArborWidget(QWidget):
         self.committed_seen_ips: dict[str, str] = {}
         self.committed_type_counts: dict[str, int] = {"Incident": 0, "SR": 0}
 
-        # Mail selector entries: list of (TicketBatch, effective_ips)
-        self._mail_entries: list[tuple[TicketBatch, list[str]]] = []
+        self._active_mail_entries: list[tuple[TicketBatch, list[str]]] = []
+        self._current_ticket_note: str = ""
 
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -603,7 +687,6 @@ class ArborWidget(QWidget):
         q_hdr.addWidget(self.history_tab_btn)
 
         self.view_mode_group.idClicked.connect(self._on_queue_view_switched)
-
         q_hdr.addStretch()
 
         self.clear_q_btn = QPushButton("Clear Active Queue")
@@ -652,10 +735,10 @@ class ArborWidget(QWidget):
         action_row.addWidget(reset_shift_btn)
         right_layout.addLayout(action_row)
 
-        # ==================== OUTPUT TABS: COMMANDS & MAIL DRAFTS ====================
+        # ==================== OUTPUT TABS: COMMANDS, MAIL DRAFTS & BLACKLIST LOOKUP ====================
         self.output_tabs = QTabWidget()
 
-        # Tab 1: Arbor Commands
+        # --- Tab 1: Arbor Commands ---
         cmd_tab = QWidget()
         cmd_tab_layout = QVBoxLayout(cmd_tab)
         cmd_tab_layout.setContentsMargins(8, 8, 8, 8)
@@ -679,38 +762,34 @@ class ArborWidget(QWidget):
         cmd_tab_layout.addWidget(self.output_edit)
         self.output_tabs.addTab(cmd_tab, "Arbor Commands")
 
-        # Tab 2: Closure Mail Drafts
+        # --- Tab 2: Closure Mail Drafts (Active Queue Only) ---
         mail_tab = QWidget()
         mail_tab_layout = QVBoxLayout(mail_tab)
         mail_tab_layout.setContentsMargins(8, 8, 8, 8)
         mail_tab_layout.setSpacing(6)
 
-        # Styled Ticket Selector Row
         mail_select_row = QHBoxLayout()
         mail_select_row.setSpacing(6)
-        select_lbl = QLabel("Select Ticket:")
+        select_lbl = QLabel("Active Ticket:")
         select_lbl.setObjectName("SectionTitle")
         mail_select_row.addWidget(select_lbl)
 
-        self.mail_ticket_combo = QComboBox()
-        self.mail_ticket_combo.setObjectName("TicketCombo")
-        self.mail_ticket_combo.setView(QListView())
-        self.mail_ticket_combo.currentIndexChanged.connect(self._on_mail_ticket_changed)
-        mail_select_row.addWidget(self.mail_ticket_combo, 1)
+        self.mail_ticket_selector = CustomTicketSelector(self)
+        self.mail_ticket_selector.selectionChanged.connect(self._on_mail_ticket_changed)
+        mail_select_row.addWidget(self.mail_ticket_selector, 1)
         mail_tab_layout.addLayout(mail_select_row)
 
-        # Outlook Search ID + Copy Actions Row
         mail_action_row = QHBoxLayout()
         mail_action_row.setSpacing(6)
 
-        id_lbl = QLabel("Outlook Search ID:")
+        id_lbl = QLabel("Search ID:")
         id_lbl.setObjectName("MutedLabel")
         mail_action_row.addWidget(id_lbl)
 
         self.mail_id_box = QLineEdit()
         self.mail_id_box.setObjectName("IdCopyBox")
         self.mail_id_box.setReadOnly(True)
-        self.mail_id_box.setFixedWidth(145)
+        self.mail_id_box.setFixedWidth(120)
         self.mail_id_box.setPlaceholderText("Ticket ID")
         mail_action_row.addWidget(self.mail_id_box)
 
@@ -719,6 +798,12 @@ class ArborWidget(QWidget):
         copy_id_btn.clicked.connect(self._copy_selected_mail_id)
         mail_action_row.addWidget(copy_id_btn)
 
+        copy_note_btn = QPushButton("Copy Ticket Note")
+        copy_note_btn.setObjectName("AccentOutlineBtn")
+        copy_note_btn.setToolTip("Copies: IP(s) (...) is/are added to Arbor denylist")
+        copy_note_btn.clicked.connect(self._copy_ticket_note)
+        mail_action_row.addWidget(copy_note_btn)
+
         mail_action_row.addStretch()
 
         copy_mail_btn = QPushButton("Copy Mail Draft")
@@ -726,7 +811,7 @@ class ArborWidget(QWidget):
         copy_mail_btn.clicked.connect(self._copy_selected_mail)
         mail_action_row.addWidget(copy_mail_btn)
 
-        copy_all_mails_btn = QPushButton("Copy All Drafts")
+        copy_all_mails_btn = QPushButton("Copy All")
         copy_all_mails_btn.setObjectName("SecondaryBtn")
         copy_all_mails_btn.clicked.connect(self._copy_all_mails)
         mail_action_row.addWidget(copy_all_mails_btn)
@@ -734,9 +819,54 @@ class ArborWidget(QWidget):
 
         self.mail_preview_edit = QPlainTextEdit()
         self.mail_preview_edit.setObjectName("MailPreview")
-        self.mail_preview_edit.setPlaceholderText("Add tickets to the queue to generate closure mail drafts...")
+        self.mail_preview_edit.setPlaceholderText("Add tickets to the Active Queue to generate closure mail drafts...")
         mail_tab_layout.addWidget(self.mail_preview_edit)
         self.output_tabs.addTab(mail_tab, "Closure Mail Drafts")
+
+        # --- Tab 3: Blacklist Quick Lookup ---
+        bl_tab = QWidget()
+        bl_tab_layout = QVBoxLayout(bl_tab)
+        bl_tab_layout.setContentsMargins(8, 8, 8, 8)
+        bl_tab_layout.setSpacing(6)
+
+        bl_hdr = QHBoxLayout()
+        self.bl_lookup_lbl = QLabel("Paste IPs to verify against Blacklist Excel:")
+        self.bl_lookup_lbl.setObjectName("SectionTitle")
+        bl_hdr.addWidget(self.bl_lookup_lbl)
+        bl_hdr.addStretch()
+
+        bl_check_btn = QPushButton("Check Blacklist")
+        bl_check_btn.setObjectName("PrimaryBtn")
+        bl_check_btn.clicked.connect(self._run_blacklist_lookup)
+        bl_hdr.addWidget(bl_check_btn)
+
+        bl_copy_btn = QPushButton("Copy Results")
+        bl_copy_btn.setObjectName("SecondaryBtn")
+        bl_copy_btn.clicked.connect(self._copy_blacklist_results)
+        bl_hdr.addWidget(bl_copy_btn)
+
+        bl_clear_btn = QPushButton("Clear")
+        bl_clear_btn.setObjectName("SecondaryBtn")
+        bl_clear_btn.clicked.connect(self._clear_blacklist_lookup)
+        bl_hdr.addWidget(bl_clear_btn)
+        bl_tab_layout.addLayout(bl_hdr)
+
+        bl_split = QHBoxLayout()
+        bl_split.setSpacing(8)
+
+        self.bl_input_edit = QPlainTextEdit()
+        self.bl_input_edit.setObjectName("CodeInput")
+        self.bl_input_edit.setPlaceholderText("Paste IPs here to check if already blacklisted...")
+        bl_split.addWidget(self.bl_input_edit, 1)
+
+        self.bl_result_edit = QPlainTextEdit()
+        self.bl_result_edit.setObjectName("CodeOutput")
+        self.bl_result_edit.setReadOnly(True)
+        self.bl_result_edit.setPlaceholderText("Lookup results will appear here...")
+        bl_split.addWidget(self.bl_result_edit, 1)
+
+        bl_tab_layout.addLayout(bl_split)
+        self.output_tabs.addTab(bl_tab, "Blacklist Lookup")
 
         right_layout.addWidget(self.output_tabs, 3)
 
@@ -774,9 +904,24 @@ class ArborWidget(QWidget):
         total = len(self.committed_shift_rows) + len(self.current_shift_rows)
         self.session_badge.setText(f"Shift Report: {total} tickets")
 
+    def _is_duplicate_ticket(self, req_type: str, req_id: str) -> bool:
+        """Checks uniqueness across both Active Queue and Shift Report History."""
+        for idx, b in enumerate(self.batches):
+            if self.editing_target == ("active", idx):
+                continue
+            if b.req_type == req_type and b.req_id == req_id:
+                return True
+
+        for idx, b in enumerate(self.committed_batches):
+            if self.editing_target == ("committed", idx):
+                continue
+            if b.req_type == req_type and b.req_id == req_id:
+                return True
+
+        return False
+
     # -------------------- Recompute Committed Shift History --------------------
     def _recompute_committed_history(self):
-        """Rebuilds committed IP rows, shift summary, and seen IPs after an edit or deletion in Shift Report History."""
         self.committed_ip_rows.clear()
         self.committed_shift_rows.clear()
         self.committed_seen_ips.clear()
@@ -806,19 +951,10 @@ class ArborWidget(QWidget):
         self.committed_seen_ips = seen_ips
         self.committed_type_counts = type_counts
 
-    # -------------------- Mail Draft Sync & Copy --------------------
+    # -------------------- Mail Draft Sync & Copy (Active Queue Only) --------------------
     def _sync_mail_drafts(self):
         prev_id = self.mail_id_box.text().strip()
-        self._mail_entries.clear()
-
-        # Include both Shift Report History tickets and Active Queue tickets
-        for idx, b in enumerate(self.committed_batches):
-            eff_ips = (
-                self.committed_shift_rows[idx]["blocked_ips"]
-                if idx < len(self.committed_shift_rows)
-                else b.ips
-            )
-            self._mail_entries.append((b, eff_ips))
+        self._active_mail_entries.clear()
 
         for idx, b in enumerate(self.batches):
             eff_ips = (
@@ -826,48 +962,37 @@ class ArborWidget(QWidget):
                 if idx < len(self.current_shift_rows)
                 else b.ips
             )
-            self._mail_entries.append((b, eff_ips))
+            self._active_mail_entries.append((b, eff_ips))
 
-        self.mail_ticket_combo.blockSignals(True)
-        self.mail_ticket_combo.clear()
-
-        target_idx = -1
-        for idx, (b, eff_ips) in enumerate(self._mail_entries):
-            mode_tag = "With IPs" if 0 < len(eff_ips) < 5 else "Bulk (No IPs)"
-            self.mail_ticket_combo.addItem(
-                f"#{idx + 1}  {b.req_type}: {b.req_id}  ({len(eff_ips)} blocked IP(s) — {mode_tag})"
-            )
-            if b.req_id == prev_id:
-                target_idx = idx
-
-        if self._mail_entries:
-            if target_idx < 0:
-                target_idx = len(self._mail_entries) - 1
-            self.mail_ticket_combo.setCurrentIndex(target_idx)
-            self._on_mail_ticket_changed(target_idx)
-        else:
-            self.mail_id_box.clear()
-            self.mail_preview_edit.clear()
-
-        self.mail_ticket_combo.blockSignals(False)
+        self.mail_ticket_selector.set_entries(self._active_mail_entries, preferred_id=prev_id)
 
     def _on_mail_ticket_changed(self, index: int):
-        if 0 <= index < len(self._mail_entries):
-            batch, eff_ips = self._mail_entries[index]
+        if 0 <= index < len(self._active_mail_entries):
+            batch, eff_ips = self._active_mail_entries[index]
             sig = self.cfg.get("mail_signature", DEFAULT_SIGNATURE)
+            note_snippet, full_mail = build_closure_texts(batch.req_type, eff_ips, sig)
+            self._current_ticket_note = note_snippet
             self.mail_id_box.setText(batch.req_id)
-            self.mail_preview_edit.setPlainText(build_closure_mail(batch.req_type, eff_ips, sig))
+            self.mail_preview_edit.setPlainText(full_mail)
         else:
+            self._current_ticket_note = ""
             self.mail_id_box.clear()
             self.mail_preview_edit.clear()
 
     def _copy_selected_mail_id(self):
         ticket_id = self.mail_id_box.text().strip()
         if not ticket_id:
-            self._notify("No Ticket ID selected to copy.", "warning")
+            self._notify("No active Ticket ID selected to copy.", "warning")
             return
         QApplication.clipboard().setText(ticket_id)
         self._notify(f"Copied ID '{ticket_id}' for Outlook search.", "success")
+
+    def _copy_ticket_note(self):
+        if not self._current_ticket_note:
+            self._notify("No active ticket selected to copy resolution note.", "warning")
+            return
+        QApplication.clipboard().setText(self._current_ticket_note)
+        self._notify(f"Copied ticket note: \"{self._current_ticket_note}\"", "success")
 
     def _copy_selected_mail(self):
         text = self.mail_preview_edit.toPlainText().strip()
@@ -875,25 +1000,55 @@ class ArborWidget(QWidget):
             self._notify("No mail draft available to copy.", "warning")
             return
         QApplication.clipboard().setText(text)
-        idx = self.mail_ticket_combo.currentIndex()
+        idx = self.mail_ticket_selector.currentIndex()
         label = (
-            f"{self._mail_entries[idx][0].req_type} {self._mail_entries[idx][0].req_id}"
-            if 0 <= idx < len(self._mail_entries)
+            f"{self._active_mail_entries[idx][0].req_type} {self._active_mail_entries[idx][0].req_id}"
+            if 0 <= idx < len(self._active_mail_entries)
             else "draft"
         )
         self._notify(f"Copied closure mail for {label} to clipboard.", "success")
 
     def _copy_all_mails(self):
-        if not self._mail_entries:
-            self._notify("No tickets available to copy mail drafts.", "warning")
+        if not self._active_mail_entries:
+            self._notify("Active queue is empty — no mail drafts to copy.", "warning")
             return
         sig = self.cfg.get("mail_signature", DEFAULT_SIGNATURE)
         blocks = [
-            f"=== {b.req_type}: {b.req_id} ===\n{build_closure_mail(b.req_type, eff_ips, sig)}"
-            for b, eff_ips in self._mail_entries
+            f"=== {b.req_type}: {b.req_id} ===\n{build_closure_texts(b.req_type, eff_ips, sig)[1]}"
+            for b, eff_ips in self._active_mail_entries
         ]
         QApplication.clipboard().setText("\n\n" + ("\n" + "-" * 45 + "\n\n").join(blocks))
-        self._notify(f"Copied {len(self._mail_entries)} closure mail draft(s) to clipboard.", "success")
+        self._notify(f"Copied {len(self._active_mail_entries)} active mail draft(s) to clipboard.", "success")
+
+    # -------------------- Blacklist Quick Lookup --------------------
+    def _run_blacklist_lookup(self):
+        if not self.bl_loaded:
+            self._notify("Load the Blacklist Excel file first to run a blacklist check.", "warning")
+            return
+
+        raw_text = self.bl_input_edit.toPlainText()
+        lines, bl_cnt, clean_cnt, inv_cnt = check_ips_against_blacklist(raw_text, self.blacklist_set)
+        if not lines:
+            self._notify("Paste at least one IP address in the Blacklist Lookup input box.", "warning")
+            return
+
+        header = f"Total: {len(lines)}  |  Blacklisted: {bl_cnt}  |  Not Blacklisted: {clean_cnt}  |  Invalid: {inv_cnt}"
+        self.bl_lookup_lbl.setText(header)
+        self.bl_result_edit.setPlainText("\n".join(lines))
+        self._notify(header, "success")
+
+    def _copy_blacklist_results(self):
+        text = self.bl_result_edit.toPlainText().strip()
+        if not text:
+            self._notify("No blacklist lookup results to copy.", "warning")
+            return
+        QApplication.clipboard().setText(text)
+        self._notify("Copied blacklist lookup results to clipboard.", "success")
+
+    def _clear_blacklist_lookup(self):
+        self.bl_input_edit.clear()
+        self.bl_result_edit.clear()
+        self.bl_lookup_lbl.setText("Paste IPs to verify against Blacklist Excel:")
 
     # -------------------- File Dialogs & Loading --------------------
     def _save_current_paths(self):
@@ -981,7 +1136,6 @@ class ArborWidget(QWidget):
         self.active_tab_btn.setText(f"Active Queue ({len(self.batches)})")
         self.history_tab_btn.setText(f"Shift Report History ({len(self.committed_batches)})")
 
-        # Sync Active Queue List
         self.queue_list.blockSignals(True)
         self.queue_list.clear()
         for idx, b in enumerate(self.batches):
@@ -995,7 +1149,6 @@ class ArborWidget(QWidget):
                 self.queue_list.setCurrentRow(idx)
         self.queue_list.blockSignals(False)
 
-        # Sync Committed Shift History List
         self.history_list.blockSignals(True)
         self.history_list.clear()
         for idx, b in enumerate(self.committed_batches):
@@ -1023,6 +1176,14 @@ class ArborWidget(QWidget):
             self._notify("Enter a numeric Incident / SR ID first.", "warning")
             return
 
+        if self._is_duplicate_ticket(req_type, req_id):
+            self._notify(
+                f"Duplicate {req_type} ID '{req_id}' — already exists in Active Queue or Shift Report.",
+                "warning",
+                duration_ms=7000,
+            )
+            return
+
         valid_ips, newly_flagged = validate_pasted_ips(raw_ips, req_type=req_type, req_id=req_id)
         if newly_flagged:
             self.flagged_entries.extend(newly_flagged)
@@ -1043,14 +1204,22 @@ class ArborWidget(QWidget):
                     self._run_check(silent_notify=True)
                 self._notify(f"Updated Active {req_type} {req_id} ({len(valid_ips)} valid IPs).", "success")
             elif scope == "committed" and 0 <= idx < len(self.committed_batches):
-                self.committed_batches[idx] = new_batch
+                # Remove from Shift Report History and move into Active Queue
+                self.committed_batches.pop(idx)
+                self.batches.append(new_batch)
                 self._exit_edit_mode()
                 self._recompute_committed_history()
-                if self.batches and self.current_shift_rows:
+                self.active_tab_btn.setChecked(True)
+                self._on_queue_view_switched(0)
+                if self.current_shift_rows:
                     self._run_check(silent_notify=True)
                 else:
                     self._update_session_badge()
-                self._notify(f"Updated Shift Report {req_type} {req_id} ({len(valid_ips)} valid IPs).", "success")
+                self._notify(
+                    f"Moved edited {req_type} {req_id} to Active Queue — clear Active Queue when ready to archive.",
+                    "success",
+                    duration_ms=8000,
+                )
         else:
             self.batches.append(new_batch)
             self.req_id_edit.clear()
@@ -1075,12 +1244,15 @@ class ArborWidget(QWidget):
         self.req_id_edit.setText(batch.req_id)
         self.ip_input_edit.setPlainText("\n".join(batch.ips))
 
-        label_prefix = "Active" if scope == "active" else "Shift Report"
-        self.add_save_btn.setText(f"✓ Save {label_prefix} Ticket")
+        if scope == "active":
+            self.add_save_btn.setText("✓ Save Active Ticket")
+        else:
+            self.add_save_btn.setText("✓ Save & Move to Active Queue")
+
         self.cancel_edit_btn.show()
         self.process_btn.setEnabled(False)
         self._sync_queue_lists()
-        self._notify(f"Editing {label_prefix} {batch.req_type} {batch.req_id} — save or cancel first.", "info")
+        self._notify(f"Editing {batch.req_type} {batch.req_id} — save or cancel first.", "info")
 
     def _cancel_edit(self):
         self._exit_edit_mode()

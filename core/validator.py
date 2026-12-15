@@ -1,7 +1,7 @@
 import ipaddress
 import re
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Set, Tuple
 
 CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 
@@ -93,3 +93,42 @@ def validate_pasted_ips(
             valid_ips.append(str(ip_obj))
 
     return valid_ips, flagged
+
+
+def check_ips_against_blacklist(
+    raw_text: str, blacklist: Set[str]
+) -> Tuple[List[str], int, int, int]:
+    """
+    Checks a raw pasted list of IPs against the loaded Blacklist set.
+    Returns (formatted_report_lines, blacklisted_count, clean_count, invalid_count).
+    """
+    report_lines: List[str] = []
+    bl_count = 0
+    clean_count = 0
+    invalid_count = 0
+
+    if not raw_text or not raw_text.strip():
+        return report_lines, 0, 0, 0
+
+    for line in raw_text.splitlines():
+        tokens = [t.strip() for t in re.split(r"[,;\t]+", line) if t.strip()]
+        for token in tokens:
+            if token.count(".") != 3:
+                report_lines.append(f"[INVALID]         {token}  ({classify_invalid_token(token)})")
+                invalid_count += 1
+                continue
+            try:
+                ip_str = str(ipaddress.IPv4Address(token))
+            except ValueError:
+                report_lines.append(f"[INVALID]         {token}  ({classify_invalid_token(token)})")
+                invalid_count += 1
+                continue
+
+            if ip_str in blacklist:
+                report_lines.append(f"[BLACKLISTED]     {ip_str}")
+                bl_count += 1
+            else:
+                report_lines.append(f"[NOT BLACKLISTED] {ip_str}")
+                clean_count += 1
+
+    return report_lines, bl_count, clean_count, invalid_count
