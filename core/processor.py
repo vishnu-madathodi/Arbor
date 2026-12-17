@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / "config"
+from core.config_mgr import CONFIG_DIR as CACHE_DIR
 
 
 @dataclass
@@ -20,7 +20,7 @@ class TicketBatch:
 def load_ip_set_from_excel(file_path: str, expected_header: str) -> Set[str]:
     """
     Reads a single-sheet Excel workbook in read-only mode and caches the parsed set
-    by file path + modified timestamp so subsequent startups load in ~0.15s.
+    by file path + modified timestamp so subsequent startups load quickly.
     """
     path = Path(file_path)
     if not path.exists():
@@ -92,8 +92,9 @@ def process_batches(
 ) -> Tuple[List[dict], List[dict], List[str], Dict[str, str], Dict[str, int]]:
     """
     Processes Incident/SR batches:
-      - Populates 'drop src <IP>' on every row that is neither Whitelisted nor Already Blacklisted
-        so Shiftwise 'Count of IPs' and Closure Mail Drafts match the blocked rows per ticket.
+      - Populates 'drop src <IP>' on every row that is neither Whitelisted nor Already Blacklisted.
+      - Labels the first row of each ticket in 'IN / SR' with the actual blocked IP count
+        (e.g., 'IN 1', 'IN 2') matching 'Shiftwise Summary'.
       - Deduplicates `unique_drop_commands` for the GUI clipboard output.
     """
     ip_blocking_rows: List[dict] = []
@@ -109,12 +110,13 @@ def process_batches(
     for offset, batch in enumerate(batches):
         sno = start_sno + offset
         type_counters[batch.req_type] = type_counters.get(batch.req_type, 0) + 1
-        group_label = f"{prefix_map.get(batch.req_type, 'IN')} {type_counters[batch.req_type]}"
+        prefix = prefix_map.get(batch.req_type, "IN")
 
         whitelisted_cnt = 0
         blacklisted_cnt = 0
         duplicate_batch_cnt = 0
         blocked_ips_for_ticket: List[str] = []
+        ticket_rows: List[dict] = []
 
         for idx, ip in enumerate(batch.ips):
             is_whitelisted = ip in whitelist
@@ -140,8 +142,8 @@ def process_batches(
                         queued_for_drop.add(ip)
                         unique_drop_commands.append(f"drop src {ip}")
 
-            ip_blocking_rows.append({
-                "in_sr": group_label if idx == 0 else "",
+            ticket_rows.append({
+                "in_sr": "",
                 "req_id": batch.req_id if idx == 0 else "",
                 "ip": ip,
                 "drop_cmd": f"drop src {ip}" if should_block else "",
@@ -149,6 +151,10 @@ def process_batches(
                 "whitelist_status": wl_status,
                 "is_new_block": should_block,
             })
+
+        if ticket_rows:
+            ticket_rows[0]["in_sr"] = f"{prefix} {len(blocked_ips_for_ticket)}"
+            ip_blocking_rows.extend(ticket_rows)
 
         shiftwise_rows.append({
             "sno": sno,
